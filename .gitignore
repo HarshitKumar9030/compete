@@ -1,0 +1,4 @@
+node_modules/
+.env
+.pier.json
+.DS_Store

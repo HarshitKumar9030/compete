@@ -1,0 +1,194 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Compete on Lichess</title>
+<style>
+  * { box-sizing: border-box; margin: 0; }
+  body { min-height: 100vh; background: #121212; color: #ebebeb; font: 16px/1.45 system-ui, -apple-system, sans-serif;
+    display: grid; place-items: center; padding: 24px; }
+  main { display: grid; grid-template-columns: min(calc(100vh - 170px), 58vw) minmax(300px, 400px); gap: 32px; align-items: stretch; }
+  button, select { font: inherit; color: inherit; border: 0; border-radius: 9px; min-height: 44px; cursor: pointer; }
+  select { background: #1d1d1d; padding: 0 12px; }
+  :focus-visible { outline: 2px solid #b9cafa; outline-offset: 2px; }
+
+  .player { display: flex; justify-content: space-between; align-items: center; height: 48px; font-size: 20px; font-weight: 650; }
+  .time { font-size: 24px; font-variant-numeric: tabular-nums; padding: 2px 12px; border-radius: 8px; color: #b3b3b3; }
+  .time.on { background: #b9cafa; color: #101625; }
+  .board { aspect-ratio: 1; display: grid; grid-template: repeat(8, 1fr) / repeat(8, 1fr); border-radius: 6px; overflow: hidden; container-type: inline-size; }
+  .sq { display: grid; place-items: center; font-size: 12.6cqw; line-height: 0; user-select: none; min-width: 0; min-height: 0; overflow: hidden; }
+  .sq span { transform: translateY(-7%); }
+  .light { background: #e4e7ef; } .dark { background: #8792ad; }
+  .light.last { background: #b9cafa; } .dark.last { background: #6f8be0; }
+  .w { color: #fff; -webkit-text-stroke: .6cqw #1b1d24; paint-order: stroke fill; }
+  .b { color: #1b1d24; }
+
+  aside { display: flex; flex-direction: column; gap: 16px; padding: 48px 0; min-width: 0; }
+  .now { flex: 1; display: flex; flex-direction: column; gap: 8px; min-height: 220px; }
+  .san { font-size: 64px; line-height: 1.1; font-weight: 750; min-height: 70px; }
+  .say { font-size: 22px; line-height: 1.4; color: #d6d6d6; overflow-wrap: anywhere; }
+  .stats, .record { color: #a3a3a3; font-variant-numeric: tabular-nums; }
+  .result { font-size: 24px; font-weight: 700; color: #b9cafa; }
+  .controls { display: grid; gap: 10px; }
+  .row { display: flex; gap: 10px; } .row > * { flex: 1; min-width: 0; }
+  .go { background: #b9cafa; color: #101625; font-weight: 700; } .go:hover { background: #ccd8fb; }
+  .go.stop, .plain { background: #2a2a2a; color: #ebebeb; } .plain:hover, .go.stop:hover { background: #383838; }
+  button:disabled { opacity: .5; cursor: default; }
+  label { display: flex; align-items: center; gap: 10px; min-height: 32px; cursor: pointer; }
+  input { width: 18px; height: 18px; accent-color: #b9cafa; }
+  .notice { color: #ff9d85; } a { color: #b9cafa; }
+  :empty:is(.notice, .result) { display: none; }
+  .recording .controls { display: none; }
+  @media (max-width: 860px) { main { grid-template-columns: 1fr; width: 100%; } aside { padding: 0; } }
+</style>
+<main>
+  <section>
+    <div class="player"><span id="foe"></span><span class="time" id="foeTime"></span></div>
+    <div class="board" id="board" role="img" aria-label="Chess board"></div>
+    <div class="player"><span id="me"></span><span class="time" id="meTime"></span></div>
+  </section>
+  <aside>
+    <div class="now">
+      <div class="san" id="san"></div>
+      <p class="say" id="say"></p>
+      <p class="stats" id="stats"></p>
+      <p class="result" id="result"></p>
+    </div>
+    <p class="record" id="record"></p>
+    <p class="notice" id="notice" role="status"></p>
+    <div class="controls">
+      <div class="row">
+        <select id="model" aria-label="Model"></select>
+        <select id="effort" aria-label="Thinking"></select>
+      </div>
+      <button class="go" id="accepting"></button>
+      <label><input type="checkbox" id="allowRated"> Allow rated games</label>
+      <div class="row">
+        <select id="level" aria-label="Stockfish level"></select>
+        <button class="plain" id="stockfish">Play Stockfish</button>
+      </div>
+      <p><a id="link" target="_blank" rel="noopener"></a></p>
+      <p class="stats">Press H to hide these controls while recording.</p>
+    </div>
+  </aside>
+</main>
+<script>
+  let groups = [];
+  const EFFORTS = { low: 'Fast', medium: 'Balanced', high: 'Deep', xhigh: 'Deeper' };
+  const GLYPHS = { k: '♚', q: '♛', r: '♜', b: '♝', n: '♞', p: '♟' };
+  const START = 'rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w';
+  const $ = (id) => document.getElementById(id);
+  const text = (id, value) => { if ($(id).textContent !== value) $(id).textContent = value; };
+  const fill = (id, items) => { for (const [value, label] of items) $(id).add(new Option(label, value)); };
+  const modelOf = (id) => groups.flatMap((g) => g.models.map((m) => ({ ...m, effort: g.effort }))).find((m) => m.id === id);
+  const labelOf = (id) => modelOf(id)?.label ?? id.slice(id.indexOf(':') + 1);
+  const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
+  fill('effort', Object.entries(EFFORTS));
+  fill('level', [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [n, `Level ${n}`]));
+
+  let view = null;
+  let localNotice = '';
+  let drawn = '';
+
+  async function post(path, body) {
+    localNotice = '';
+    try {
+      const res = await fetch(path, { method: 'POST', body: JSON.stringify(body) });
+      if (!res.ok) localNotice = (await res.json()).error;
+    } catch { localNotice = 'The bot is not running. Run "npm run lichess".'; }
+    render();
+  }
+
+  function drawBoard(fen, side, lastMove) {
+    const key = `${fen}|${side}|${lastMove}`;
+    if (key === drawn) return;
+    drawn = key;
+    const squares = fen.split(' ')[0].split('/').flatMap((row, r) =>
+      [...row.replace(/\d/g, (n) => '.'.repeat(n))].map((piece, f) => ({ piece, name: 'abcdefgh'[f] + (8 - r), light: (r + f) % 2 === 0 })));
+    if (side === 'black') squares.reverse();
+    $('board').replaceChildren(...squares.map(({ piece, name, light }) => {
+      const el = document.createElement('div');
+      const last = lastMove && (lastMove.slice(0, 2) === name || lastMove.slice(2, 4) === name);
+      el.className = `sq ${light ? 'light' : 'dark'}${last ? ' last' : ''}`;
+      if (piece !== '.') {
+        el.classList.add(piece === piece.toUpperCase() ? 'w' : 'b');
+        const glyph = document.createElement('span');
+        glyph.textContent = `${GLYPHS[piece.toLowerCase()]}\uFE0E`; // plain text style, not emoji
+        el.append(glyph);
+      }
+      return el;
+    }));
+  }
+
+  function drawClock(id, side, g) {
+    const el = $(id);
+    if (!g?.clock) { el.textContent = ''; el.classList.remove('on'); return; }
+    const ticking = !g.result && g.turn === side;
+    const spent = ticking && g.ply >= 2 ? Date.now() - g.clock.at : 0; // clocks start after both first moves
+    const left = Math.max(0, g.clock[side] - spent);
+    const total = Math.floor(left / 1000);
+    text(id, `${Math.floor(total / 60)}:${String(total % 60).padStart(2, '0')}`);
+    el.classList.toggle('on', ticking);
+  }
+
+  function render() {
+    if (!view) return;
+    const { settings: s, game: g, record: r } = view;
+    const mySide = g?.side ?? 'white';
+    const foeSide = mySide === 'white' ? 'black' : 'white';
+    drawBoard(g?.fen || START, mySide, g?.lastMove);
+    text('me', labelOf((g?.result && g.playedBy) || s.model)); // a finished game keeps its player's name;
+    text('foe', g?.opponent || 'Waiting for an opponent');
+    drawClock('meTime', mySide, g);
+    drawClock('foeTime', foeSide, g);
+
+    const st = g?.stats;
+    text('san', g?.san ?? '');
+    text('say', g?.say ?? '');
+    text('stats', !st ? '' : g.thinkingSince ? `Thinking, ${secs(Math.max(0, Date.now() - g.thinkingSince))}`
+      : st.moves ? `${secs(st.lastMs)} for this move, ${secs(st.totalMs / st.moves)} average, ${st.illegal} illegal` : '');
+    text('result', g?.result ?? '');
+    text('record', `${r.won} won, ${r.drawn} drawn, ${r.lost} lost this session`);
+    text('notice', localNotice || view.notice || (view.connected ? '' : 'Connecting to Lichess.'));
+
+    $('model').value = s.model;
+    $('effort').value = s.effort;
+    $('effort').hidden = modelOf(s.model)?.effort === false;
+    $('allowRated').checked = s.allowRated;
+    text('accepting', s.accepting ? 'Stop accepting challenges' : 'Accept challenges');
+    $('accepting').classList.toggle('stop', s.accepting);
+    $('stockfish').disabled = view.busy;
+    $('link').textContent = g ? 'Open this game on Lichess' : `Open ${view.name} on Lichess`;
+    $('link').href = g?.url ?? `https://lichess.org/@/${encodeURIComponent(view.name)}`;
+  }
+
+  async function loadModels() {
+    if (document.activeElement === $('model')) return; // never while the menu is open
+    try { ({ groups } = await (await fetch('/models')).json()); } catch { return; }
+    $('model').replaceChildren(...groups.map((g) => {
+      const el = document.createElement('optgroup');
+      el.label = g.name;
+      el.append(...g.models.map((m) => new Option(m.label, m.id)));
+      return el;
+    }));
+    if (view && !modelOf(view.settings.model)) $('model').prepend(new Option(`${labelOf(view.settings.model)} (not found)`, view.settings.model));
+    render();
+  }
+  loadModels();
+  setInterval(loadModels, 10_000);
+
+  $('model').onchange = (e) => { e.target.blur(); post('/settings', { model: e.target.value }); };
+  $('effort').onchange = (e) => post('/settings', { effort: e.target.value });
+  $('allowRated').onchange = (e) => post('/settings', { allowRated: e.target.checked });
+  $('accepting').onclick = () => post('/settings', { accepting: !view.settings.accepting });
+  $('stockfish').onclick = () => post('/stockfish', { level: Number($('level').value) });
+  addEventListener('keydown', (e) => {
+    if (e.key.toLowerCase() === 'h' && !e.metaKey && !e.ctrlKey && e.target.tagName !== 'SELECT') document.body.classList.toggle('recording');
+  });
+
+  const events = new EventSource('/events');
+  events.onmessage = (e) => { view = JSON.parse(e.data); localNotice = ''; render(); };
+  events.onerror = () => { localNotice = 'The bot is not running. Run "npm run lichess".'; render(); };
+  setInterval(render, 100);
+</script>
+</html>
