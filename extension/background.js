@@ -15,6 +15,7 @@ chrome.runtime.onConnect.addListener((port) => {
   const send = (msg) => { if (open) port.postMessage(msg); };
 
   port.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError; // expected when Chrome freezes a page for the Back button; reading it stops the error report
     open = false;
     for (const c of running.values()) c.abort();
   });

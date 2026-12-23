@@ -210,6 +210,7 @@
     port = chrome.runtime.connect();
     port.onMessage.addListener(onServer);
     port.onDisconnect.addListener(() => {
+      void chrome.runtime.lastError; // expected when Chrome freezes the page for the Back button; reading it stops the error report
       port = null;
       if (turn && !turn.san) stop('The connection to the extension dropped. Press the button to continue.');
     });
