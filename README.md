@@ -38,7 +38,7 @@ Claude and Codex use the plans you are signed in to, so no API key is needed. Lo
 
 2. In Chrome, open `chrome://extensions` and turn on **Developer mode**.
 3. Click **Load unpacked** and choose the `extension` folder.
-4. Open one of the pages above. Reload it if it was already open.
+4. Open one of the pages above. Reload it if it was already open. The panel appears about 10 seconds after the page loads.
 
 ### Or let your AI agent do it
 
@@ -84,7 +84,7 @@ Codex also reads your personal `~/.codex/AGENTS.md`, if you have one. Compete tu
 - **"The local server is not running":** run `npm start`.
 - **"An older server is still running":** press Control+C in its terminal, then run `npm start` again.
 - **A local model is missing or says "not found":** start its app. The menu updates within ten seconds.
-- **The panel is missing:** reload the page.
+- **The panel is missing:** it appears about 10 seconds after the page loads. If it still isn't there, reload the page.
 - **It pauses with a usage message:** that plan's limit was reached. Pick another model, or continue after it resets.
 - **It stops working after a chess.com update:** `extension/board.js` is the only file that depends on their page.
 

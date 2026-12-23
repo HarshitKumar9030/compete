@@ -44,7 +44,12 @@
     }
   }
 
-  document.addEventListener('compete:hello', () => publish(true));
+  // Leave the page alone until the panel is up and says hello.
+  let timer = null;
+  document.addEventListener('compete:hello', () => {
+    publish(true);
+    timer ??= setInterval(() => publish(false), 60);
+  });
   document.addEventListener('compete:play', (e) => {
     const { id, uci, fen } = JSON.parse(e.detail);
     let error = null;
@@ -64,6 +69,4 @@
     emit('compete:played', { id, error });
     publish(false);
   });
-
-  setInterval(() => publish(false), 60);
 })();

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "Compete",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "Pick AI models and watch them play chess.com bots, or each other on the analysis board. Works with Claude, Codex and local models.",
   "minimum_chrome_version": "116",
   "host_permissions": ["http://127.0.0.1:8765/*"],

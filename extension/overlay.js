@@ -1,5 +1,6 @@
 // The panel and the game loop. board.js touches the board; background.js talks to the server.
 (() => {
+  const MOUNT_DELAY = 10_000; // gives chess.com time to finish setting up
   const EFFORTS = [['low', 'Fast'], ['medium', 'Balanced'], ['high', 'Deep'], ['xhigh', 'Deeper']];
   const SIDES = ['white', 'black'];
   const freshStats = () => ({ moves: 0, totalMs: 0, lastMs: null, illegal: 0, san: '', say: '' });
@@ -329,7 +330,8 @@
   // Keep chess.com's keyboard shortcuts from firing while the panel is in use.
   for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, (e) => e.stopPropagation());
 
-  chrome.storage.local.get('settings').then(({ settings: saved }) => {
+  async function mount() {
+    const { settings: saved } = await chrome.storage.local.get('settings');
     for (const side of SIDES) {
       const s = saved?.[side];
       if (s?.model) settings[side].model = s.model.includes(':') ? s.model : `claude:${s.model}`;
@@ -344,7 +346,11 @@
     emit('compete:hello', {});
     send({ type: 'health' });
     setInterval(() => { if (turn && !turn.san) render(); }, 100);
-    setInterval(() => { if (serverUp === false) send({ type: 'health' }); else if (outdated) send({ type: 'models' });; }, 3000);
+    setInterval(() => { if (serverUp === false) send({ type: 'health' }); else if (outdated) send({ type: 'models' }); }, 3000);
     setInterval(() => { if (serverUp && !running && !document.hidden) send({ type: 'models' }); }, 10_000); // local apps come and go
-  });
+  }
+
+  // Chrome runs this file once the page's content is ready. Don't wait for the load event:
+  // chess.com's ads can hold it back for over a minute.
+  setTimeout(mount, MOUNT_DELAY);
 })();
