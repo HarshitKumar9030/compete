@@ -28,6 +28,7 @@
       over,
       result: over ? game.getResult() : null,
       atEnd: game.isAtEndOfLine(),
+      names: game.getHeaders(),
       sans: game.getHistorySANs(),
       legal: over ? [] : game.getLegalMoves().map((m) => ({ uci: uciOf(m), san: m.san })),
     };
@@ -49,6 +50,14 @@
   document.addEventListener('compete:hello', () => {
     publish(true);
     timer ??= setInterval(() => publish(false), 60);
+  });
+  document.addEventListener('compete:names', (e) => {
+    const found = find();
+    if (found?.kind === 'analysis') found.game.setGameDetails(JSON.parse(e.detail));
+  });
+  document.addEventListener('compete:flip', (e) => {
+    find()?.game.setOptions({ flipped: JSON.parse(e.detail).flipped });
+    publish(false);
   });
   document.addEventListener('compete:play', (e) => {
     const { id, uci, fen } = JSON.parse(e.detail);

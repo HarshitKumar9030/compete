@@ -3,11 +3,13 @@
   const MOUNT_DELAY = 10_000; // gives chess.com time to finish setting up
   const EFFORTS = [['low', 'Fast'], ['medium', 'Balanced'], ['high', 'Deep'], ['xhigh', 'Deeper']];
   const SIDES = ['white', 'black'];
-  const freshStats = () => ({ moves: 0, totalMs: 0, lastMs: null, illegal: 0, san: '', say: '' });
+  const freshStats = () => ({ moves: 0, totalMs: 0, lastMs: null, illegal: 0, san: '', say: '', notes: [] });
 
   const settings = {
     white: { model: 'claude:claude-opus-5-6', effort: 'low' },
     black: { model: 'claude:claude-sonnet-5-6', effort: 'low' },
+    human: null, // the side you play on the analysis board, if any
+    name: 'Skydive', // what to call you on the board
     pos: null,
     collapsed: false,
   };
@@ -15,6 +17,10 @@
   let board = { kind: null };
   let gameId = crypto.randomUUID();
   let running = false;
+  let began = false; // someone pressed Start in this game, so the players have names
+  let revealed = false; // the game against you ended or was stopped on purpose, so hints may show again
+  let named = ''; // the last names sent to chess.com
+  let undocked = false; // you dragged the panel out of the sidebar during this game
   let serverUp = null;
   let outdated = false; // the server was started before the extension was updated
   let error = '';
@@ -36,6 +42,7 @@
         <select class="model" aria-label="Model playing ${side}"></select>
         <select class="effort" aria-label="Thinking for ${side}">${options(EFFORTS)}</select>
       </div>
+      <input class="name" maxlength="24" placeholder="Name on the board" aria-label="Name on the board" autocomplete="off" spellcheck="false">
       <div class="play"><b class="san"></b><span class="clock"></span></div>
       <p class="say"></p>
       <div class="stats"></div>
@@ -84,6 +91,23 @@
       .note.bad { color: #ff9d85; }
       .note:empty { display: none; }
       :focus-visible { outline: 2px solid #b9cafa; outline-offset: 2px; }
+      .you .play, .you .say, .you .stats { display: none; }
+      .you { order: 1; padding-block: 8px; } /* you sit below the model, as on the board */
+      .go, .note { order: 2; }
+      .name { display: none; width: 100%; margin-top: 6px; padding: 8px 10px; font: inherit; color: inherit;
+        background: #121212; border: 1px solid #303030; border-radius: 7px; }
+      .name::placeholder { color: #8a8a8a; }
+      .you .name { display: block; }
+      .playing .you { display: none; }
+      .history .say { max-height: 168px; overflow-y: auto; white-space: pre-line; }
+      /* In a game against you, the panel becomes the top of chess.com's own sidebar. */
+      .docked { background: #262522; border: 0; border-radius: 5px 5px 0 0; box-shadow: none; }
+      .docked header { background: #21201d; cursor: grab; }
+      .docked h2 { text-align: center; padding-left: 32px; font-size: 16px; }
+      .docked .body { padding-top: 12px; }
+      .docked .card { background: #302e2b; }
+      .docked .card.active { border-color: #81b64c; }
+      .docked .clock { color: #a3d160; }
     </style>
     <div class="panel" role="region" aria-label="Compete">
       <header><h2>Compete</h2><button class="fold"></button></header>
@@ -100,26 +124,86 @@
   const secs = (ms) => `${(ms / 1000).toFixed(1)}s`;
   const setText = (el, text) => { if (el.textContent !== text) el.textContent = text; };
 
-  const modelPlays = (side) => board.kind === 'analysis' || (board.kind === 'bot' && board.playingAs === side);
+  // ---------- chess.com's page ----------
+  // While you play, hide the engine's hints and make the page look like a normal game.
+  // Everything here is switched by attributes, so stopping the game brings chess.com's analysis straight back.
+  const pageStyle = document.createElement('style');
+  pageStyle.textContent = `
+    [data-compete-game] #board-layout-evaluation,
+    [data-compete-game] .game-controls-secondary-component { visibility: hidden !important; }
+    [data-compete-game] #board-layout-sidebar :is(.engine-lines-with-options-component, .sidebar-tabs-container, .sidebar-header-header) { display: none !important; }
+    [data-compete-empty] #board-layout-sidebar .sidebar-view-content { visibility: hidden !important; }
+    [data-compete-docked] #board-layout-sidebar .sidebar-view-component { box-sizing: border-box !important; padding-top: var(--compete-panel) !important; }
+    [data-compete-locked] wc-chess-board { pointer-events: none !important; }`;
+
+  const isYou = (side) => board.kind === 'analysis' && settings.human === side;
+  const versusYou = () => board.kind === 'analysis' && settings.human !== null;
+  const fairPlay = () => versusYou() && began && !revealed; // stays on through errors, so a failure never leaks hints
+  const modelPlays = (side) => (board.kind === 'analysis' && !isYou(side)) || (board.kind === 'bot' && board.playingAs === side);
+  const playerName = (side) => (isYou(side) ? settings.name || 'You' : modelLabel(settings[side].model));
+
+  function dressPage() {
+    const page = document.documentElement;
+    const inGame = fairPlay();
+    page.toggleAttribute('data-compete-game', inGame);
+    page.toggleAttribute('data-compete-locked', inGame && !(running && board.atEnd && isYou(board.turn)));
+    page.toggleAttribute('data-compete-empty', inGame && !board.sans.length); // setup tools show until the first move
+    namePlayers();
+    dock(inGame && !undocked);
+  }
+
+  /** Names the players on the board, in the move list and in the saved game. Tries once per move at most. */
+  function namePlayers() {
+    if (board.kind !== 'analysis' || !began) return;
+    const names = { White: playerName('white'), Black: playerName('black') };
+    const attempt = JSON.stringify([names, gameId, board.sans.length]);
+    if (attempt === named || (board.names.White === names.White && board.names.Black === names.Black)) return;
+    named = attempt;
+    emit('compete:names', names);
+  }
+
+  /** Puts the panel at the top of chess.com's sidebar, with the move list below it. */
+  function dock(wanted) {
+    const page = document.documentElement;
+    const bar = wanted && document.querySelector('#board-layout-sidebar')?.getBoundingClientRect();
+    const docked = Boolean(bar) && bar.width >= 280 && bar.left > innerWidth / 3 && bar.top < innerHeight / 3;
+    const was = panel.classList.contains('docked');
+    panel.classList.toggle('docked', docked);
+    page.toggleAttribute('data-compete-docked', docked);
+    if (docked) {
+      panel.style.width = `${bar.width}px`;
+      panel.style.left = `${bar.left}px`;
+      panel.style.top = `${bar.top}px`;
+      page.style.setProperty('--compete-panel', `${panel.offsetHeight}px`);
+    } else if (was) {
+      panel.style.width = '';
+      if (!undocked) place(settings.pos ?? { x: innerWidth, y: 8 });
+    }
+  }
+
+  /** Turns the board so that your pieces are at the bottom. */
+  const faceYou = () => { if (versusYou()) emit('compete:flip', { flipped: settings.human === 'black' }); };
 
   function noteText() {
     if (error) return error;
     if (serverUp === false) return 'The local server is not running. Run "npm start" in the project folder.';
     if (outdated) return 'An older server is still running. Press Control+C in its terminal, then run "npm start" again.';
     if (!board.kind) return 'Waiting for the board.';
-    if (board.over) return `Game over: ${board.result}`;
+    if (board.over) return `Game over: ${board.result}.${versusYou() ? ' Analyze it here with chess.com, or press its New button to play again.' : ''}`;
     if (!board.started) return running ? 'Ready. Pick a bot and press Play.' : 'Pick a bot, then press Play.';
     if (!board.atEnd) return 'Go to the latest move to continue.';
-    if (running && !modelPlays(board.turn)) return 'Waiting for the bot.';
+    if (running && versusYou() && isYou(board.turn) && settings.name) return `${settings.name} to move.`;
+    if (running && !modelPlays(board.turn)) return isYou(board.turn) ? 'Your move.' : 'Waiting for the bot.';
     return '';
   }
 
   const nameOf = (id) => id.slice(id.indexOf(':') + 1);
   const groupOf = (id) => groups.find((g) => g.models.some((m) => m.id === id));
+  const modelLabel = (id) => groupOf(id)?.models.find((m) => m.id === id).label ?? nameOf(id);
 
   /** Rebuilds the model menus, but never while one is open. */
   function fillModels() {
-    const wanted = JSON.stringify([groups, SIDES.map((s) => settings[s].model)]);
+    const wanted = JSON.stringify([groups, SIDES.map((s) => settings[s].model), board.kind, settings.human, settings.name]);
     if (wanted === shownGroups || root.activeElement?.matches('.model')) return;
     shownGroups = wanted;
     for (const side of SIDES) {
@@ -133,7 +217,8 @@
       }));
       // Keep a saved local model selected even while its app is closed.
       if (!groupOf(model)) menu.prepend(new Option(groups.length ? `${nameOf(model)} (not found)` : nameOf(model), model));
-      menu.value = model;
+      if (board.kind === 'analysis') menu.prepend(new Option(settings.name || 'You', 'you'));
+      menu.value = isYou(side) ? 'you' : model;
     }
   }
 
@@ -145,11 +230,14 @@
       const thinking = turn?.side === side && !turn.san;
       el.hidden = board.kind === 'bot' && !modelPlays(side);
       el.classList.toggle('active', turn?.side === side);
-      $('.effort', el).hidden = groupOf(settings[side].model)?.effort === false;
+      el.classList.toggle('you', isYou(side));
+      $('.effort', el).hidden = isYou(side) || groupOf(settings[side].model)?.effort === false;
       $('.effort', el).value = settings[side].effort;
       setText($('.san', el), st.san);
       setText($('.clock', el), thinking ? secs(performance.now() - turn.started) : st.lastMs === null ? '' : secs(st.lastMs));
-      setText($('.say', el), st.say);
+      // A model's comments give its plans away, so they wait until the game against you stops.
+      el.classList.toggle('history', versusYou() && !fairPlay());
+      setText($('.say', el), !versusYou() ? st.say : fairPlay() ? '' : st.notes.map((n) => `${n.san}: ${n.text}`).join('\n'));
       setText($('.stats', el), [
         `${st.moves} ${st.moves === 1 ? 'move' : 'moves'}`,
         st.moves ? `${secs(st.totalMs / st.moves)} average` : '',
@@ -157,23 +245,27 @@
       ].filter(Boolean).join(', '));
     }
     const go = $('.go');
-    setText(go, running ? 'Pause' : 'Start playing');
+    const midGame = began && versusYou() && board.sans?.length > 0 && !board.over;
+    panel.classList.toggle('playing', fairPlay());
+    setText(go, running ? (versusYou() ? 'Stop and analyze' : 'Pause') : midGame ? 'Keep playing' : 'Start playing');
     go.classList.toggle('stop', running);
     go.disabled = !running && (!board.kind || board.over || outdated);
     const note = $('.note');
     setText(note, noteText());
     note.classList.toggle('bad', Boolean(error) || serverUp === false || outdated);
-    setText($('h2'), settings.collapsed ? `Compete, ${running ? 'playing' : 'paused'}` : 'Compete');
+    const title = fairPlay() ? `${playerName(settings.human)} vs ${playerName(settings.human === 'white' ? 'black' : 'white')}` : 'Compete';
+    setText($('h2'), settings.collapsed ? `${title}, ${running ? 'playing' : board.over ? 'game over' : 'paused'}` : title);
     panel.classList.toggle('collapsed', settings.collapsed);
     const fold = $('.fold');
     setText(fold, settings.collapsed ? '+' : '\u2212');
     fold.setAttribute('aria-label', settings.collapsed ? 'Expand panel' : 'Collapse panel');
+    dressPage();
   }
 
   function toggleFold() {
     settings.collapsed = !settings.collapsed;
     render();
-    place(settings.pos ?? { x: innerWidth, y: 8 });
+    settle();
     save();
   }
 
@@ -186,6 +278,9 @@
     return { x, y };
   }
 
+  /** Keeps the panel on screen, unless it is part of the sidebar. */
+  const settle = () => { if (panel.classList.contains('docked')) dressPage(); else place(settings.pos ?? { x: innerWidth, y: 8 }); };
+
   function enableDragging() {
     const header = $('header');
     let grab = null;
@@ -196,12 +291,14 @@
       header.setPointerCapture(e.pointerId);
     });
     header.addEventListener('pointermove', (e) => {
-      if (grab) settings.pos = place({ x: e.clientX - grab.x, y: e.clientY - grab.y });
+      if (!grab) return;
+      if (panel.classList.contains('docked')) { undocked = true; dressPage(); }
+      settings.pos = place({ x: e.clientX - grab.x, y: e.clientY - grab.y });
     });
     for (const type of ['pointerup', 'pointercancel']) {
       header.addEventListener(type, () => { if (grab) { grab = null; save(); } });
     }
-    addEventListener('resize', () => place(settings.pos ?? { x: innerWidth, y: 8 }));
+    addEventListener('resize', settle);
   }
 
   // ---------- server ----------
@@ -232,7 +329,11 @@
     if (msg.type === 'models') { outdated = false; groups = msg.groups; return render(); }
     const speaker = msg.type === 'say' && SIDES.find((s) => speaking[s] === msg.id);
     if (speaker) {
-      stats[speaker].say = msg.text;
+      const st = stats[speaker];
+      st.say = msg.text;
+      const note = st.notes.find((n) => n.id === msg.id);
+      if (note) note.text = msg.text;
+      else if (turn?.id === msg.id && turn.san) st.notes.push({ id: msg.id, san: turn.san, text: msg.text });
       return render();
     }
     if (msg.id !== turn?.id) return;
@@ -262,6 +363,13 @@
     abandonTurn();
     if (message && settings.collapsed) toggleFold(); // never hide why it stopped
     render();
+  }
+
+  /** Folds the panel after a game against you, so it doesn't cover chess.com's analysis. */
+  function showAnalysis() {
+    if (!versusYou()) return;
+    revealed = true;
+    settings.collapsed = true;
   }
 
   function step() {
@@ -299,19 +407,26 @@
       stats = { white: freshStats(), black: freshStats() };
       speaking.white = speaking.black = null;
       error = '';
+      began = running;
+      if (revealed) settings.collapsed = false; // a new game: bring Start back into view
+      revealed = false;
     } else if (turn && !turn.san && next.fen !== turn.fen) {
       abandonTurn(); // the position changed under the model, such as an undo
     }
+    const ended = next.over && running;
     if (next.over) running = false;
+    if (ended) showAnalysis();
     step();
     render();
   });
 
   // ---------- start ----------
   $('.go').addEventListener('click', () => {
-    if (running) return stop();
-    running = true;
+    if (running) { showAnalysis(); return stop(); }
+    running = began = true;
+    undocked = revealed = false;
     error = '';
+    faceYou();
     for (const side of SIDES) if (modelPlays(side)) send({ type: 'warm', body: seat(side) });
     step();
     render();
@@ -320,13 +435,29 @@
   for (const side of SIDES) {
     for (const key of ['model', 'effort']) {
       $(`.${key}`, cards[side]).addEventListener('change', (e) => {
-        settings[side][key] = e.target.value;
+        const { value } = e.target;
+        const you = settings.human;
+        if (key === 'model' && value === 'you') settings.human = side;
+        else {
+          if (key === 'model' && isYou(side)) settings.human = null;
+          settings[side][key] = value;
+        }
         e.target.blur();
         save();
-        if (turn?.side === side && !turn.san) { abandonTurn(); step(); }
+        if (running && settings.human !== you) faceYou();
+        if (turn?.side === side && !turn.san) abandonTurn();
+        step();
         render();
       });
     }
+  }
+  for (const side of SIDES) {
+    $('.name', cards[side]).addEventListener('input', (e) => {
+      settings.name = e.target.value.trim();
+      for (const s of SIDES) if (s !== side) $('.name', cards[s]).value = settings.name;
+      save();
+      render();
+    });
   }
   // Keep chess.com's keyboard shortcuts from firing while the panel is in use.
   for (const type of ['keydown', 'keyup', 'keypress']) host.addEventListener(type, (e) => e.stopPropagation());
@@ -338,8 +469,12 @@
       if (s?.model) settings[side].model = s.model.includes(':') ? s.model : `claude:${s.model}`;
       if (EFFORTS.some(([id]) => id === s?.effort)) settings[side].effort = s.effort;
     }
+    settings.human = SIDES.includes(saved?.human) ? saved.human : null;
+    settings.name = saved?.name ?? settings.name;
+    for (const side of SIDES) $('.name', cards[side]).value = settings.name;
     settings.pos = saved?.pos ?? null;
     settings.collapsed = saved?.collapsed ?? false;
+    document.head.append(pageStyle);
     document.documentElement.append(host);
     render();
     place(settings.pos ?? { x: innerWidth, y: 8 });

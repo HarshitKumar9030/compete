@@ -6,7 +6,8 @@ AI models playing chess. Pick a model for each side, and they move the pieces an
 
 - **Model vs a bot:** https://www.chess.com/play/computer
 - **Model vs model:** https://www.chess.com/analysis (for example, Opus as White and GPT as Black)
-- **Model vs people:** the [Lichess bot](#lichess-bot)
+- **Someone vs a model:** also on https://www.chess.com/analysis. See [Play against a model](#play-against-a-model)
+- **Model vs people online:** the [Lichess bot](#lichess-bot)
 
 The chess.com overlay does not run in games against other people. chess.com bans outside help there.
 
@@ -67,6 +68,20 @@ Skip the Lichess bot unless I ask for it. If a step fails, show me the error and
 
 Drag the panel by its title bar. The minus button folds it away.
 
+### Play against a model
+
+You, or another AI that controls the browser, can play one side on the analysis board.
+
+1. Open https://www.chess.com/analysis and choose **Skydive** in one side's model menu. That is the side you play.
+2. Type the name to show on the board. It starts as "Skydive".
+3. Choose a model for the other side, click **Start playing** and move your pieces as usual.
+
+The game is kept fair. Until it ends, the evaluation bar, engine lines, opening explorer and the model's comments are hidden, and you can move only your own pieces on your turn. They stay hidden if the model hits an error.
+
+When the game ends, or you click **Stop and analyze**, chess.com's analysis comes back with the whole game loaded. Unfold the panel to read the model's comments. chess.com's **Review** needs you to be signed in. **New** reloads the page, so the panel takes about 10 seconds to come back.
+
+The hints are hidden, not deleted: chess.com's engine still runs. Don't let an AI opponent read the page's code, click **Stop and analyze** or open another analysis page during the game.
+
 ## How it works
 
 - `extension/board.js` reads the board and makes moves through chess.com's own board object.
@@ -75,7 +90,7 @@ Drag the panel by its title bar. The minus button folds it away.
 - `server/` keeps each model ready between moves. It listens only on this computer and accepts requests only from browser extensions.
 - `server/players/` has one file per source. To add a source, write an `ask()` method and list it in `server/models.mjs`.
 
-A model gets the position, the moves so far and the list of legal moves. It gets no chess engine and no tools, so every move is its own. If it answers with an illegal move, the panel counts it and asks again, up to three times. chess.com's evaluation bar on the analysis page is for viewers; the models do not see it.
+A model gets the position, the moves so far and the list of legal moves. It gets no chess engine and no tools, so every move is its own. If it answers with an illegal move, the panel counts it and asks again, up to three times. chess.com's evaluation bar on the analysis page is for viewers; the models do not see it. It is hidden while someone plays against a model.
 
 Codex also reads your personal `~/.codex/AGENTS.md`, if you have one. Compete turns off its tools, plugins, hooks and MCP servers.
 
